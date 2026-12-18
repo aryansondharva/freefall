@@ -695,22 +695,22 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         if missing:
             fix = (
                 f"Voice uses {cfg.stt}, which needs {KEY_ENV_FOR.get(key, 'a ' + key + ' key')}. Set it, or keep "
-                "the voice on this Mac with a local Whisper server: --stt whisper-local (README: Voice that stays on your Mac)."
+                "the voice on this device with a local Whisper server: --stt whisper-local."
             )
         return line, fix
     base = cfg.base_url_unchecked(LOCAL_VENDOR)
     status = asyncio.run((probe or probe_local)(base))
-    line = f"{cfg.stt}, audio stays on this Mac: {status}{lang}"
+    line = f"{cfg.stt}, audio stays on this device: {status}{lang}"
     if status.startswith("answers"):
         return line, None
     if status.startswith("REFUSED"):
         return line, (
-            f"The local speech-to-text URL is not on this Mac ({base}). Set "
+            f"The local speech-to-text URL is not on this device ({base}). Set "
             "FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1."
         )
     return line, (
-        f"Voice is set to stay on this Mac, but no local Whisper server answers at {base}. "
-        f"Start one (README: Voice that stays on your Mac): {LOCAL_STT_START}"
+        f"Voice is set to stay on this device, but no local Whisper server answers at {base}. "
+        f"Start one: {LOCAL_STT_START}"
     )
 
 
@@ -769,11 +769,11 @@ def cmd_doctor(args) -> int:
         perms = []
         session = os.getenv("XDG_SESSION_TYPE", "").lower()
         if os.getenv("WAYLAND_DISPLAY") or session == "wayland":
-            print("Display: Wayland (requires PipeWire and a desktop portal)")
+            print_report("Display: Wayland (requires PipeWire and a desktop portal)")
         elif os.getenv("DISPLAY") or session == "x11":
-            print("Display: X11 (background actions require AT-SPI)")
+            print_report("Display: X11 (background actions require AT-SPI)")
         else:
-            print("Display: no graphical session detected. Use make demo for an offline test.")
+            print_report("Display: no graphical session detected. Use make demo for an offline test.")
     else:
         print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
         perms = _perm_checks()
@@ -852,10 +852,8 @@ def cmd_doctor(args) -> int:
                 failed_pings.append(spec)
     point_line, point_fix = pointer_check(cfg)
     print_report(f"Pointer lane: {point_line}", rest="  ")
-    voice_fix = None
-    if not linux:
-        voice_line, voice_fix = voice_check(cfg)
-        print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
+    voice_line, voice_fix = voice_check(cfg)
+    print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
     print_report("Agent CLIs signed in on this computer (their own status command only):")
@@ -885,7 +883,8 @@ def cmd_doctor(args) -> int:
         print()
         print_report(f"Note: {note}", rest="  ")
     if not fixes and linux:
-        print("\nAll good for the brain. Run make demo to test the Linux client with simulated input.")
+        print()
+        print_report("All good for the brain. Run make demo to test the Linux client with simulated input.")
     elif not fixes:
         print("\n" + all_good_line(has_app, terminal_ready=not terminal_permission_fixes(perms, _host_app())))
     else:
