@@ -35,6 +35,18 @@ pub struct Args {
     pub yes: bool,
 }
 
+const CLIENT_FLAGS: &[&str] = &[
+    "--brain",
+    "--text",
+    "--mode",
+    "--private",
+    "--seconds",
+    "--fake",
+    "--yes",
+    "--help",
+    "-h",
+];
+
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
         brain: DEFAULT_BRAIN_URL.into(),
@@ -47,7 +59,12 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
+        // A missing value must never consume --fake and select the real desktop.
+        let mut value = || match it.next() {
+            Some(v) if flag == "--text" && v.trim().is_empty() => Err("--text needs a non-empty request".into()),
+            Some(v) if !v.trim().is_empty() && !CLIENT_FLAGS.contains(&v.as_str()) => Ok(v.clone()),
+            _ => Err(format!("{flag} needs a value")),
+        };
         match flag.as_str() {
             "--brain" => a.brain = value()?,
             "--text" => a.text = Some(value()?),
@@ -75,9 +92,6 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     // screen session would answer every acting line with no_target_app (#1155).
     if a.mode == Mode::Background && a.private.is_none() {
         return Err("background mode acts on one app: add --private APP, for example --private notepad".into());
-    }
-    if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
-        return Err("--text needs a non-empty request".into());
     }
     Ok(a)
 }
@@ -224,6 +238,14 @@ pub fn run_with_output(
                 displays => private_display(hooks.target, displays, &backends.capture.windows())
                     .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
             }
+        } else if cfg.platform.as_deref() == Some("linux") {
+            let displays = backends.capture.displays();
+            match displays.as_slice() {
+                [] => return Err("no display".into()),
+                [only] => only.id,
+                _ => private_display(hooks.target, &displays, &backends.capture.placement_windows())
+                    .unwrap_or(displays[0].id),
+            }
         } else {
             1
         };
@@ -233,6 +255,7 @@ pub fn run_with_output(
             name: name.clone(),
         };
     }
+    let wait_for_paint = cfg.platform.as_deref() == Some("linux") && a.private.is_some();
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
@@ -259,7 +282,15 @@ pub fn run_with_output(
         recipients.extend(disclosure::brain_recipient(&a.brain));
         gate.check(&recipients, &mut output)?;
     }
-    let sent = c.capture_once()?;
+    let sent = if wait_for_paint {
+        first_frame(&mut c, FIRST_FRAME.min(Duration::from_secs(a.seconds)), Instant::now())?
+    } else {
+        c.capture_once()?
+    };
+    if c.stopped() {
+        output("stopped: Esc pressed twice".into());
+        return Ok(());
+    }
     for line in log_lines("capture", c.log.drain(..)) {
         output(line);
     }
@@ -267,6 +298,9 @@ pub fn run_with_output(
         // A refused first capture (Private-mode plan or guard) used to leave
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
+        if wait_for_paint {
+            return Err("private target did not repaint in time, no request sent".into());
+        }
     }
     c.send_text(text)?;
     let start = Instant::now();
@@ -320,6 +354,30 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
             n => format!("{prefix}: {line} (x{n})"),
         })
         .collect()
+}
+
+/// How long a run waits for its first frame before it sends the task. Private
+/// mode sends no frame until the target has repainted since it was redirected.
+const FIRST_FRAME: Duration = Duration::from_secs(3);
+
+/// Send the first frame, and its element table, before the task.
+///
+/// The brain starts the first turn on the first frame after the task, and
+/// waits briefly for that frame's element table only once it has had a table.
+/// A task sent before any frame would plan from the screenshot alone:
+/// coordinates, which background mode on Linux refuses.
+fn first_frame<T: Transport>(c: &mut Client<T>, budget: Duration, start: Instant) -> Result<bool, String> {
+    loop {
+        c.poll_user()?;
+        if c.capture_once()? {
+            return Ok(true);
+        }
+        let left = budget.saturating_sub(start.elapsed());
+        if c.stopped() || left.is_zero() {
+            return Ok(false);
+        }
+        c.pump(left.min(Duration::from_millis(100)))?;
+    }
 }
 
 /// Answer the brain until the task ends. `Ok` when it is done or the user
@@ -748,6 +806,117 @@ mod tests {
         check(&["stopped"], 2, Err("task stopped".into()), 1);
         check(&["active"], 1, Err(TASK_TIMEOUT.into()), 1);
         check(&["active", "done"], 2, Ok(()), 2);
+    }
+
+    #[test]
+    fn missing_values_cannot_swallow_client_flags() {
+        // A newly advertised flag must not silently become the preceding option's value.
+        let flags = USAGE.split([' ', '[', ']']).filter(|word| word.starts_with("--"));
+        for flag in flags.chain(["--help", "-h"]) {
+            for option in ["--text", "--private", "--brain", "--mode", "--seconds"] {
+                assert_eq!(parse_args(&s(&[option, flag])), Err(format!("{option} needs a value")));
+            }
+        }
+    }
+
+    #[test]
+    fn blank_option_values_are_rejected_without_trimming_valid_text() {
+        for blank in ["", " \t "] {
+            for option in ["--private", "--brain", "--mode", "--seconds"] {
+                let args = s(&["--fake", "--text", "hi", option, blank]);
+                assert_eq!(parse_args(&args), Err(format!("{option} needs a value")));
+            }
+            let args = s(&["--mode", "background", "--private", blank]);
+            assert_eq!(parse_args(&args), Err("--private needs a value".into()));
+            let args = s(&["--text", blank, "--text", "later"]);
+            assert_eq!(parse_args(&args), Err("--text needs a non-empty request".into()));
+        }
+        let args = parse_args(&s(&["--fake", "--private", "My Editor", "--text", "  hello  "])).unwrap();
+        assert_eq!(args.private.as_deref(), Some("My Editor"));
+        assert_eq!(args.text.as_deref(), Some("  hello  "));
+    }
+
+    #[test]
+    fn flags_inside_request_text_are_literal() {
+        for text in ["-1", "--example", "explain --fake"] {
+            let args = parse_args(&s(&["--text", text, "--fake"])).unwrap();
+            assert!(args.fake);
+            assert_eq!(args.text.as_deref(), Some(text));
+        }
+    }
+
+    /// A Private-mode target that has not repainted yet: no window for the
+    /// first `hidden` listings, then the fake's.
+    struct Late {
+        inner: fakes::FakeCapture,
+        hidden: std::cell::Cell<u32>,
+    }
+
+    impl crate::backend::Capture for Late {
+        fn displays(&self) -> Vec<crate::protocol::DisplayInfo> {
+            self.inner.displays()
+        }
+        fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            self.inner.display_bounds(display)
+        }
+        fn windows(&self) -> Vec<crate::privacy::WindowInfo> {
+            if self.hidden.get() > 0 {
+                self.hidden.set(self.hidden.get() - 1);
+                return Vec::new();
+            }
+            self.inner.windows()
+        }
+        fn grab(&mut self, display: u32, plan: &crate::privacy::CapturePlan) -> Result<crate::backend::Frame, String> {
+            self.inner.grab(display, plan)
+        }
+    }
+
+    #[test]
+    fn the_first_frame_and_its_table_go_out_before_the_task() {
+        use crate::privacy::AxNode;
+        use crate::transport::mem_pair;
+
+        let late = |hidden| {
+            let (mut backends, h) = fakes::backends(Some(FAKE_TARGET));
+            let mut inner = fakes::FakeCapture::new();
+            inner.owner = Some(FAKE_TARGET);
+            inner.windows = backends.capture.windows();
+            backends.capture = Box::new(Late {
+                inner,
+                hidden: std::cell::Cell::new(hidden),
+            });
+            h.tree.borrow_mut().push(AxNode {
+                role: "button".into(),
+                title: Some("Press me".into()),
+                owner: Some(FAKE_TARGET),
+                rect: [10, 10, 80, 30],
+                ..AxNode::default()
+            });
+            let (transport, brain) = mem_pair();
+            let mut cfg = ClientConfig::new("test");
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            (Client::new(cfg, transport, backends), brain)
+        };
+
+        let (mut c, mut brain) = late(2);
+        assert_eq!(first_frame(&mut c, Duration::from_secs(3), Instant::now()), Ok(true));
+        let mut kinds = Vec::new();
+        while let Ok(Some(msg)) = brain.recv(Duration::ZERO) {
+            if let crate::transport::Incoming::Text(t) = msg {
+                let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                kinds.push(v["type"].as_str().unwrap().to_string());
+            }
+        }
+        assert_eq!(kinds, ["media.frame.meta", "ax.elements"]);
+
+        let (mut c, _brain) = late(u32::MAX);
+        let start = Instant::now();
+        assert_eq!(first_frame(&mut c, Duration::from_millis(300), start), Ok(false));
+        assert!(start.elapsed() < Duration::from_secs(2), "gives up after the budget");
     }
 
     #[test]
