@@ -53,7 +53,11 @@ impl DbusSource {
     /// startable. Neither starts it nor turns accessibility on.
     pub fn bus_available() -> Result<(), String> {
         const NAME: &str = "org.a11y.Bus";
-        let session = Connection::session().map_err(e)?;
+        let session = Builder::session()
+            .map_err(e)?
+            .method_timeout(CALL_TIMEOUT)
+            .build()
+            .map_err(e)?;
         const DBUS: &str = "org.freedesktop.DBus";
         let running: bool = session
             .call_method(

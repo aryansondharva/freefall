@@ -114,10 +114,10 @@ fn read_dmabuf(fd: i32, offset: usize, len: usize, max: usize) -> Option<Vec<u8>
     // DMA-BUF supports SEEK_END. Use the standard library's off_t ABI
     // and leave the borrowed descriptor owned by PipeWire.
     use std::io::{Seek, SeekFrom};
-    use std::os::fd::FromRawFd;
-    // SAFETY: process() owns the buffer for this call. ManuallyDrop
-    // prevents the File from closing PipeWire's descriptor.
-    let mut file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+    use std::os::fd::BorrowedFd;
+    // SAFETY: PipeWire keeps the buffer alive until process() returns.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let mut file = std::fs::File::from(borrowed.try_clone_to_owned().ok()?);
     let bound = file.seek(SeekFrom::End(0)).unwrap_or(max as u64);
     if map_len as u64 > bound {
         return None;

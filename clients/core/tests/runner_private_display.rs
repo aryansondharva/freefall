@@ -120,6 +120,7 @@ fn a_private_session_captures_the_display_the_target_is_on() {
         brain: format!("ws://127.0.0.1:{port}/v1/session"),
         text: Some("describe".into()),
         yes: false,
+        voice: false,
         mode: Mode::DryRun,
         private: Some("FixtureApp".into()),
         fake: true,

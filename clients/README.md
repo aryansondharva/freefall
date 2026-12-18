@@ -46,10 +46,20 @@ For example, pair `freefall serve --port 8799` with
 `--brain ws://127.0.0.1:8799/v1/session`. A server started with `--port 0`
 gets a port from the operating system. Use that assigned port in the URL.
 
+`--voice` records one request. The `--fake --voice` combination
+sends 1.5 s of a synthetic tone. The OS crate passes its microphone to the
+runner as an `audio::Mic` (start, read, stop, in the device's own rate,
+channels and i16 or f32 samples); `audio::Recorder` turns that into 24 kHz
+mono PCM16 in 40 ms `audio_in` media frames, then the runner sends
+`input.audio.end` and the brain transcribes it. A recording stops when the
+user ends it, the source ends or it reaches the brain's 120 s limit; Esc
+twice drops it (no `input.audio.end`) and stops everything. The Windows
+client has no microphone backend yet, so `--voice` says so there.
+
 ## Linux client
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
+freefall-linux [--brain URL] [--text TEXT | --voice] [--mode dry-run|background|guide] [--private NAME|pid:N]
                [--max-width N]
 freefall-linux --check
 ```
@@ -76,6 +86,12 @@ names this flag.
 | Background mode | AT-SPI Action (a press-like action only, never "action 0"), EditableText, Component.GrabFocus; pointer and keyboard untouched; coordinate input refused | same |
 | Drive mode | XTest (refused while the user holds a modifier) | RemoteDesktop portal |
 | Esc twice | XInput2 raw events; XTest input is tagged as the agent's | GlobalShortcuts portal stop shortcut (default Super+Esc), stops everything at once; counts when the compositor reports the keys it bound, or, for an acting run, after one press within 30 s |
+| Voice (`--voice`) | `pw-record` (PipeWire), else `parecord` (PulseAudio or pipewire-pulse), default input, 24 kHz mono PCM16 from the sound server; Enter sends, Esc twice drops it | same |
+
+`--voice` starts the recorder as a child process, even in an X11-only build.
+PipeWire or PulseAudio resamples the audio to the format the brain accepts. Recording starts after the session is up
+and the disclosure was shown, and stops (the child is killed) on Enter, end
+of stdin, Esc twice, an error or the brain's 120 s limit.
 
 Background mode needs a working stop monitor: without one (no XInput2, or a
 stop shortcut the compositor did not bind) only dry-run and guide run, and
@@ -114,7 +130,9 @@ AT-SPI application name; two running instances are refused (use `pid:N`).
 The client sends `platform: "linux"` in session.create (the core derives it
 from the client name).
 
-What has run where:
+## Verification history
+
+The following reports describe the upstream testing environments. Repeat live checks on your desktop after updating.
 
 - macOS: every pure part (pixels and JPEG, window ownership, paint tracking,
   the AT-SPI walk over a scripted bus, key maps, XInput2 mapping, portal
@@ -146,10 +164,10 @@ the screen, text or audio to, from its `session.created`; a job an older brain
 does not report is printed as "an unknown service". `Freefall.AppImage brain`
 and `freefall-brain.cmd` run by hand do not add the flag.
 
-Consent before the first frame: a run without `--text` connects, prints
+Consent before the first frame: a run without `--text` or `--voice` connects, prints
 "connected, no screen sent" and exits. It sends no frame, and the client
 builds no screen or input backend for it (on Wayland no screen-share dialog).
-A real run with `--text` names those hosted services, and the brain itself
+A real run with `--text` or `--voice` names those hosted services, and the brain itself
 when `--brain` is on another machine, then waits for Enter before its first
 frame (`--yes` accepts without asking; no terminal and no `--yes` sends no
 frame). What is shared and how to stop is printed after the yes. The yes is

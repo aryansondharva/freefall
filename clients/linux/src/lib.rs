@@ -18,6 +18,10 @@
 //!   Action, EditableText and Component.GrabFocus, never the pointer. Password
 //!   text is never read. Full-screen sessions do not touch AT-SPI at all.
 //!
+//! - Voice ([`mic`], `--voice`): the default input through `pw-record`
+//!   (PipeWire) or `parecord` (PulseAudio), 24 kHz mono PCM16 from the sound
+//!   server, until the user presses Enter; Esc twice drops the recording.
+//!
 //! `platform: "linux"` in session.create comes from the client name (core
 //! `platform_of`). User input reaches the session through the core runner's
 //! `RunHooks.user_events`; acting modes are refused without a working stop
@@ -35,6 +39,8 @@ pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+#[cfg(unix)]
+pub mod mic;
 pub mod modes;
 pub mod monitor;
 pub mod pixels;
@@ -75,8 +81,13 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    let voice = if a.voice {
+        " and what your microphone hears while it records your request"
+    } else {
+        ""
+    };
     format!(
-        "Freefall is sharing {what} with the brain at {} until this run ends. \
+        "Freefall is sharing {what}{voice} with the brain at {} until this run ends. \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",
         a.brain
     )
@@ -154,7 +165,13 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
     // On Wayland, building the backends can open the screen-share dialog.
     freefall_client_core::transport::loopback_addr(&a.brain)?;
+    // The tool is found before anything is shared; it records only once the
+    // runner starts it, after the session is up.
+    let voice = if a.voice { Some(real_voice()?) } else { None };
     let real = real_backends(a.mode, a.private.as_deref())?;
+    if a.voice && real.monitor.is_none() {
+        eprintln!("No stop shortcut available. Press Enter to finish recording or Ctrl+C to quit.");
+    }
     let monitor = require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
@@ -163,8 +180,20 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
         owner_token: None,
+        voice,
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// The microphone for `--voice`.
+#[cfg(unix)]
+fn real_voice() -> Result<runner::Voice, String> {
+    mic::voice()
+}
+
+#[cfg(not(unix))]
+fn real_voice() -> Result<runner::Voice, String> {
+    Err("--voice records on Linux only; use --fake here".into())
 }
 
 /// The core's `UserMonitor`: the session polls it between brain messages and
@@ -177,6 +206,13 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--help"] || args == ["-h"] {
+        println!(
+            "{}\n{MAX_WIDTH_USAGE}\n       --check  report session support without capture",
+            runner::USAGE
+        );
+        return 0;
+    }
     if args == ["--check"] {
         return check();
     }
@@ -201,10 +237,10 @@ pub fn main() -> i32 {
         }
     };
     let print = |line: String| println!("{line}");
-    // A run without --text only checks the connection: it builds no screen
+    // A run without --text or --voice only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
     // a PipeWire stream), so the fake ones stand in and no frame is sent.
-    let result = if a.fake || a.text.is_none() {
+    let result = if a.fake || (a.text.is_none() && !a.voice) {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
@@ -550,6 +586,9 @@ mod tests {
         assert!(disclosure(&full).contains("full screen") && disclosure(&full).contains("Esc twice"));
         let private = runner::parse_args(&["--private".to_string(), "gedit".to_string()]).unwrap();
         assert!(disclosure(&private).contains("only the windows of gedit"));
+        assert!(!disclosure(&full).contains("microphone"));
+        let voice = runner::parse_args(&["--voice".to_string()]).unwrap();
+        assert!(disclosure(&voice).contains("(display 1) and what your microphone hears"));
         assert_eq!(platform_of(CLIENT_NAME), Some("linux"));
         assert!(require_monitor(Mode::DryRun, None).is_ok());
         assert!(require_monitor(Mode::Guide, None).is_ok());
