@@ -133,3 +133,12 @@ def test_apprun_stops_nothing_by_name_or_port():
     assert kills  # every kill names a process ID this script saved
     for call in kills:
         assert re.fullmatch(r'kill (-0 )?"\$(pid|BRAIN)" 2>/dev/null ?', call), call
+
+
+def test_offline_demo_never_reuses_existing_brain(appdir):
+    (appdir / "brain.ready").touch()
+    env = {**os.environ, "TEST_APPDIR": str(appdir), "FREEFALL_REQUIRE_NEW_BRAIN": "1", "TEST_EXIT": "0"}
+    result = subprocess.run([appdir / "AppRun"], env=env, capture_output=True, timeout=5)
+    assert result.returncode == 1
+    assert b"8765" in result.stderr
+    assert not (appdir / "client.ready").exists()

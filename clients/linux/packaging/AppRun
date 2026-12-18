@@ -65,6 +65,10 @@ unset FREEFALL_OWNER_TOKEN FREEFALL_OWNER_BRAIN
 # brain, which serves only the Freefall that started it, the client says so in
 # plain words and exits 3 (close the other Freefall first).
 if listening; then
+  if [ "${FREEFALL_REQUIRE_NEW_BRAIN:-}" = 1 ]; then
+    echo "Stop the service on port 8765 before running the offline demo." >&2
+    exit 1
+  fi
   exec "$CLIENT" "$@"
 fi
 BRAIN=
