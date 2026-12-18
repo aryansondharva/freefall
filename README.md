@@ -16,6 +16,8 @@ Freefall for Linux is a terminal client for X11 and Wayland. It sends a screen c
 
 ## Install on Linux
 
+**Arch Linux** · [Install and troubleshoot X11 or Wayland](docs/arch-linux.md) · [Review upstream Linux proposals](docs/linux-pulls.md) · [Search PRs by file](docs/linux-pulls.csv)
+
 Use Python 3.11 or newer with venv support (or uv), Make, a C compiler and Rust via [rustup](https://rustup.rs/). CI uses Rust 1.98.1. On Ubuntu 24.04, install the system dependencies with the following command.
 
 ```bash
