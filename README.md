@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Linux-X11%20%7C%20Wayland-555555" alt="Linux X11 and Wayland">
 </p>
 
-Freefall for Linux is a terminal client for X11 and Wayland. It sends a screen capture and your typed request to a Python service called the brain. The brain can use a local model or a hosted provider. The client starts in dry-run mode.
+Freefall runs on X11 and Wayland. Use the terminal or the optional GTK 4 window. The Linux client sends a screenshot and your typed or spoken request to a Python service called the brain. The brain can use a local model or a hosted provider. The client starts in dry-run mode.
 
 ## Install on Linux
 
@@ -37,7 +37,7 @@ The build creates `.venv` and `build/linux/freefall` inside this checkout. Keep 
 
 ## Use your desktop
 
-Run `make doctor` to check the session and model configuration. Set the provider in the shell that launches Freefall. For example, with a vision model already installed and running in Ollama, substitute its exact name below.
+Run `build/linux/freefall --check` to inspect desktop capabilities without taking a screenshot. Run `make doctor` to check model configuration. Set the provider in the shell that launches Freefall. For example, with a vision model already installed and running in Ollama, substitute its exact name below.
 
 ```bash
 export FREEFALL_PROVIDER='ollama:your-model-name'
@@ -50,6 +50,13 @@ For hosted models, set the corresponding key from [.env.example](.env.example). 
 - **X11** uses XTest and XInput2. Set `FREEFALL_PIPEWIRE=0 make app` for an X11-only build.
 - **Wayland** uses PipeWire and your desktop's portal. Install the matching portal backend for your desktop. The installer enables PipeWire when it detects Wayland or the development library. Use `FREEFALL_PIPEWIRE=1 make app` to force it.
 - **Connection check** runs with `make open` and no arguments. The client exits after checking the brain. The Mac menu bar, overlay and push-to-talk interface are specific to the Swift app.
+
+### Optional Linux input methods
+
+- **Voice** · Set `FREEFALL_STT` to your configured speech model and run `build/linux/freefall --voice`. Install `pw-record` or `parecord`. Speak when recording starts and press Enter to finish. The client streams microphone audio to the brain while recording.
+- **GTK window** · Install GTK 4 and PyGObject for the system Python, then run `build/linux/freefall prompt`. It uses your configured provider and asks about the full screen in dry-run mode. The window shows who receives screenshots before the first request.
+
+See the [Arch Linux guide](docs/arch-linux.md) for packages, stop shortcuts and an offline test.
 
 ## Development
 

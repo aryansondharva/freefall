@@ -1,8 +1,21 @@
-# Linux pull requests worth reviewing
+# Linux integration and upstream review
 
 [Arch Linux setup](arch-linux.md) · [Search the PR index](linux-pulls.csv) · [Live upstream list](https://github.com/walidboulanouar/freefall/pulls)
 
-**Start with capture and privacy.** For KDE Plasma, compare [#1705](https://github.com/walidboulanouar/freefall/pull/1705) with [#1676](https://github.com/walidboulanouar/freefall/pull/1676) before changing PipeWire. For Hyprland, check [#1358](https://github.com/walidboulanouar/freefall/pull/1358) for stop-shortcut support. For X11, check [#1120](https://github.com/walidboulanouar/freefall/pull/1120) before testing with sensitive windows. These are proposed changes. This review adds documentation only.
+## Integrated in this fork
+
+The [PR index](linux-pulls.csv) is a historical snapshot. This fork combines selected changes from the following upstream proposals. The remaining rows are references, including alternatives that change the same files.
+
+| Area | Changes in this fork | Upstream PRs |
+|---|---|---|
+| Platform and planner | Linux host fallback, pixel dimensions, numbered controls for private Background tasks and isolated CLI discovery tests | 842, 1689, 1984, 1992, 2017 |
+| Launch and diagnostics | Validate option values and brain ports, inspect desktop support without capture, handle closed stdin and help | 1264, 1793, 1358, 1494, 530, 1123 |
+| X11 | Wait for a complete repaint, choose the target monitor, preserve overlapping target windows and start an isolated registry during tests | 1120, 1404, 1986, 1169 |
+| Wayland | Pin a frame for each capture, clear stale buffers, check DMA-BUF bounds, respect picker cancellation and stop on lost shortcuts | 1705, 2005, 2062, 1684, 1358, 1988 |
+| Frames and controls | Preserve partial edge blocks, cap frame size, reject ambiguous or non-editable controls and use toolkit-specific Unicode lengths | 1525, 1736, 1980, 1985, 2004 |
+| Voice and GTK | Record one Linux request with PipeWire or PulseAudio, or open a GTK 4 dry-run prompt using the configured provider | 558, 559, 1204 |
+
+For local checks, start with the [Arch guide](arch-linux.md). Test live portal selection, microphone input and shortcut revocation on the intended desktop before relying on them. The portal still cannot verify the process behind a window you select.
 
 ## What was tested on Arch
 
@@ -16,13 +29,13 @@ Five PR descriptions explicitly report Arch Linux testing. These are the authors
 | [#558](https://github.com/walidboulanouar/freefall/pull/558) | Distribution Rust toolchain | The shared voice pipeline ran against a fake microphone. Check [#559](https://github.com/walidboulanouar/freefall/pull/559) for physical input. |
 | [#559](https://github.com/walidboulanouar/freefall/pull/559) | Hyprland host, PipeWire microphone, Xvfb | A real microphone supplied audio. The author did not test concurrent Wayland capture or physical Escape presses. |
 
-The last two PRs are stacked. Review [#558](https://github.com/walidboulanouar/freefall/pull/558) first, then the Linux recorder in [#559](https://github.com/walidboulanouar/freefall/pull/559). The current Linux CLI takes typed requests. The GTK desktop prompt in [#1204](https://github.com/walidboulanouar/freefall/pull/1204) mentions Arch packages, but that package hint is separate from the five test reports.
+The voice changes are stacked. The shared recorder from #558 underlies the Linux microphone integration from #559. The optional prompt from #1204 is separate from these Arch test reports.
 
 ## Capture and privacy
 
 | Symptom or risk | Where to look in this fork | Upstream options and a useful test |
 |---|---|---|
-| First frame never arrives | [pw.rs](../clients/linux/src/pw.rs) · [portal.rs](../clients/linux/src/portal.rs) | The fork already waits five seconds and supports stream serials ([#1024](https://github.com/walidboulanouar/freefall/pull/1024), [#1222](https://github.com/walidboulanouar/freefall/pull/1222)). For a fixed 60 fps COSMIC source compare [#1999](https://github.com/walidboulanouar/freefall/pull/1999) and [#1003](https://github.com/walidboulanouar/freefall/pull/1003). For niri compare [#2005](https://github.com/walidboulanouar/freefall/pull/2005) with [#1857](https://github.com/walidboulanouar/freefall/pull/1857). The [#2005](https://github.com/walidboulanouar/freefall/pull/2005) author reports the original timeout and a successful patched dry run on CachyOS. |
+| First frame never arrives | [pw.rs](../clients/linux/src/pw.rs) · [portal.rs](../clients/linux/src/portal.rs) | The fork waits five seconds and supports stream serials ([#1024](https://github.com/walidboulanouar/freefall/pull/1024), [#1222](https://github.com/walidboulanouar/freefall/pull/1222)). For a fixed 60 fps COSMIC source compare [#1999](https://github.com/walidboulanouar/freefall/pull/1999) and [#1003](https://github.com/walidboulanouar/freefall/pull/1003). For niri the fork adapts [#2005](https://github.com/walidboulanouar/freefall/pull/2005) alongside the alternative [#1857](https://github.com/walidboulanouar/freefall/pull/1857). The [#2005](https://github.com/walidboulanouar/freefall/pull/2005) author reports the original timeout and a successful patched dry run on CachyOS. |
 | Stale image after resize or disconnect | [portal_dbus.rs](../clients/linux/src/portal_dbus.rs) · [pw.rs](../clients/linux/src/pw.rs) | [#1676](https://github.com/walidboulanouar/freefall/pull/1676) and [#1705](https://github.com/walidboulanouar/freefall/pull/1705) overlap. Resize the shared window and close the producer. Confirm the next capture cannot reuse the old image. |
 | Picker repeats or shares the wrong window | [portal.rs](../clients/linux/src/portal.rs) | Compare [#2062](https://github.com/walidboulanouar/freefall/pull/2062) and [#1486](https://github.com/walidboulanouar/freefall/pull/1486) for cancellation. Wayland does not prove ownership of the selected window. [#431](https://github.com/walidboulanouar/freefall/pull/431) compares sizes, which can match two windows. [#991](https://github.com/walidboulanouar/freefall/pull/991) refuses unverified capture. Test with two equally sized, non-sensitive windows. |
 | Background cannot bind a stop key | [monitor.rs](../clients/linux/src/monitor.rs) | For GNOME registration, [#1640](https://github.com/walidboulanouar/freefall/pull/1640) and [#1666](https://github.com/walidboulanouar/freefall/pull/1666) propose different desktop ID fixes. For Hyprland, [#1358](https://github.com/walidboulanouar/freefall/pull/1358) proposes a confirming key press. [#1684](https://github.com/walidboulanouar/freefall/pull/1684) handles loss of the binding. Verify that loss stops the run. |
@@ -30,9 +43,9 @@ The last two PRs are stacked. Review [#558](https://github.com/walidboulanouar/f
 
 ## Input, planning and packaging
 
-- **Typing into GTK and Qt.** [AT-SPI insertion](../clients/linux/src/atspi_dbus.rs) counts Unicode characters. [#953](https://github.com/walidboulanouar/freefall/pull/953) proposes byte lengths. [#2004](https://github.com/walidboulanouar/freefall/pull/2004) reports that Qt needs UTF-16 units and handles both toolkits. Read back `café 李🙂` in each. Also test missing edit support ([#1980](https://github.com/walidboulanouar/freefall/pull/1980)), ambiguous controls ([#1985](https://github.com/walidboulanouar/freefall/pull/1985)) and selected text ([#2036](https://github.com/walidboulanouar/freefall/pull/2036)).
-- **Linux shortcuts.** The [Rust client](../clients/README.md#linux-client) sends its platform, but [local_platform()](../src/freefall/platforms.py) still defaults to macOS on Linux. Compare [#842](https://github.com/walidboulanouar/freefall/pull/842), [#405](https://github.com/walidboulanouar/freefall/pull/405), [#1596](https://github.com/walidboulanouar/freefall/pull/1596), [#1599](https://github.com/walidboulanouar/freefall/pull/1599) and [#1689](https://github.com/walidboulanouar/freefall/pull/1689) using one explicit Linux session and one with no platform. Check Ctrl shortcuts and confirmation rules in both.
-- **Background commands.** [#1992](https://github.com/walidboulanouar/freefall/pull/1992) routes requests to the planner so it can use numbered controls. [#2017](https://github.com/walidboulanouar/freefall/pull/2017) depends on that change. The [current runner](../clients/core/src/runner.rs) requires a private target for Background and rejects Drive. [#787](https://github.com/walidboulanouar/freefall/pull/787) and [#1940](https://github.com/walidboulanouar/freefall/pull/1940) propose consent changes.
+- **Typing into GTK and Qt.** [AT-SPI insertion](../clients/linux/src/atspi_dbus.rs) now uses UTF-8 byte counts for GTK and UTF-16 code units for Qt. Check `café 李🙂` on each toolkit. Verify selected-text behavior separately against [#2036](https://github.com/walidboulanouar/freefall/pull/2036).
+- **Linux shortcuts.** [Platform resolution](../src/freefall/platforms.py) uses Linux when the client omits the OS on a Linux host. Test Ctrl shortcuts with and without an explicit platform.
+- **Background commands.** The [planner](../src/freefall/server/session.py) can use numbered controls in a Linux private session. Opening an app keeps its instant path. The [runner](../clients/core/src/runner.rs) requires a private target for Background and refuses Drive.
 - **Packaging.** [AppRun](../clients/linux/packaging/AppRun) starts the local brain. [#1918](https://github.com/walidboulanouar/freefall/pull/1918) and [#1920](https://github.com/walidboulanouar/freefall/pull/1920) target a glibc 2.35 ceiling. [#1919](https://github.com/walidboulanouar/freefall/pull/1919) builds with a 2.34 baseline and checks Ubuntu 22.04. Compare the same AppImage on Arch and an older distribution before choosing a recipe. No reviewed PR adds a `PKGBUILD`.
 - **Desktop alternatives.** [#1204](https://github.com/walidboulanouar/freefall/pull/1204) offers a small GTK prompt. [#1294](https://github.com/walidboulanouar/freefall/pull/1294) and [#1762](https://github.com/walidboulanouar/freefall/pull/1762) target X11. [#1916](https://github.com/walidboulanouar/freefall/pull/1916) targets KDE, [#2102](https://github.com/walidboulanouar/freefall/pull/2102) uses a separate GNOME desktop and [#1706](https://github.com/walidboulanouar/freefall/pull/1706) proposes a Tauri shell. [#1958](https://github.com/walidboulanouar/freefall/pull/1958) is a separate Live voice proposal. These features require their own builds and tests.
 

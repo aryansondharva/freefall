@@ -1,6 +1,6 @@
 # Freefall on Arch Linux
 
-Freefall runs from a terminal on X11 and Wayland. Start with the simulated demo, then try a typed request on a non-sensitive desktop. For proposed desktop apps, microphone support and capture fixes, see the [upstream review](linux-pulls.md).
+Freefall runs from a terminal on X11 and Wayland. Start with the simulated demo, then try a typed request on a non-sensitive desktop. For the fixes in this fork and the proposals still under review, see the [Linux integration notes](linux-pulls.md).
 
 ## Build from source on x86_64
 
@@ -8,7 +8,7 @@ These commands assume a fresh checkout. The first command performs a full Arch u
 
 ```bash
 sudo pacman -Syu --needed base-devel git rust uv portaudio at-spi2-core
-git clone --branch linux-first https://github.com/aryansondharva/freefall.git
+git clone https://github.com/aryansondharva/freefall.git
 cd freefall
 uv venv --python 3.12 .venv
 echo "$XDG_SESSION_TYPE"
@@ -50,11 +50,13 @@ The [client](../clients/linux/src/display.rs) selects Wayland when both display 
 ```bash
 make demo
 make doctor
+build/linux/freefall --check
 make open
 ```
 
 - `make demo` uses simulated input and a scripted model without an API key. Look for a verified brain and a dry-run reply. If port 8765 is occupied, stop your own separate brain first.
 - `make doctor` reports the session and provider configuration. It does not prove that a portal will grant capture.
+- `build/linux/freefall --check` probes display, accessibility and shortcut support without opening a share picker. The desktop can still decline a request.
 - `make open` checks the connection and exits without sending a screen. The launcher lives at `build/linux/freefall`, also available as `freefall-linux` after activating the virtual environment.
 
 Configure a [vision model](../README.md#use-your-desktop) before trying real capture. **Dry-run prevents input but may send screenshots to a hosted provider.** Close sensitive windows and check the disclosure before approving.
@@ -66,7 +68,34 @@ build/linux/freefall --mode dry-run --max-width 1280 --text "Describe the active
 The default scope is the whole screen. For one app, add `--private Firefox` with Firefox open, or use `--private pid:1234` with the actual process ID. Use a non-sensitive test window first.
 
 - **Wayland** · The [portal client](../clients/linux/src/portal.rs) cannot verify window ownership. Choose the intended window yourself. Cancel if the picker only offers a monitor or if the window is wrong.
-- **X11** · Keep unrelated windows away from the target. [#1120](https://github.com/walidboulanouar/freefall/pull/1120) reports that stale pixels from another window can appear after overlap or resize.
+- **X11** · Private capture waits for a complete repaint after redirect or resize. If the first frame times out, expose the target, let it redraw and retry. The client chooses the monitor containing the largest part of the topmost target window.
+
+## Optional voice and GTK window
+
+For one spoken request, install the PipeWire recorder or use an existing `parecord`. Configure speech recognition before starting. For example, use `FREEFALL_STT=whisper-local` if you already run a compatible local Whisper server.
+
+```bash
+sudo pacman -S --needed pipewire-audio
+command -v pw-record || command -v parecord
+build/linux/freefall --voice
+```
+
+The microphone starts after the disclosure. Press Enter to finish or Ctrl+C to quit. Recording lasts at most 120 seconds. Audio streams to the brain during recording. A hosted transcription service can receive it if you configure one.
+
+For a graphical prompt, install GTK 4 and PyGObject for the system Python. The prompt uses your configured model. It starts its own brain on a free loopback port and verifies the connection before enabling Ask.
+
+```bash
+sudo pacman -S --needed gtk4 python-gobject
+build/linux/freefall prompt
+```
+
+The prompt uses full-screen dry-run mode. Use the terminal for `--private` and Background. The same options work after the AppImage filename.
+
+## Background and stop shortcuts
+
+Background requires `--private APP`, an accessible target and a working stop monitor. Linux uses numbered AT-SPI controls. A request such as “next tab” can go to the planner, so review the configured recipients first. The headless client refuses Drive.
+
+On X11, press Escape twice. On Wayland, use the GlobalShortcuts binding. A portal that requires an installed desktop ID can use `FREEFALL_APP_ID` with the ID of your installed Freefall desktop entry. On Hyprland, bind `ai.freefall.app:freefall-stop` (or your configured ID). If the compositor omits the key description, press your shortcut once when prompted within 30 seconds. The next press stops the run. A lost shortcut session also stops it.
 
 ## Troubleshooting
 
@@ -80,11 +109,11 @@ The default scope is the whole screen. For one app, add `--private Firefox` with
 
 ## Optional X11 integration test
 
-Install the virtual display and GTK fixture packages. These environment overrides keep the test windows off a parent Wayland desktop.
+Install the virtual display and GTK fixture packages. The test harness forces X11 and uses a private session bus, including when launched from Wayland.
 
 ```bash
 sudo pacman -S --needed xorg-server-xvfb dbus python-gobject gtk3
-env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 make e2e-linux
+make e2e-linux
 ```
 
-If the private bus cannot activate the registry, see [#1169](https://github.com/walidboulanouar/freefall/pull/1169) and the Arch report in [#1143](https://github.com/walidboulanouar/freefall/pull/1143). A passing Xvfb test covers X11 and AT-SPI. A live portal session still needs its own test.
+The test starts the AT-SPI registry directly. Check the retained logs in `.scratch/linux-e2e.*` if a fixture fails. A passing Xvfb test covers X11 and AT-SPI. A live portal session still needs its own test.
