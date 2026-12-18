@@ -118,6 +118,8 @@ if [ "$OS" = Linux ]; then
   mkdir -p "$out/usr/bin"
   ln -sfn "$VENV" "$out/python"
   install -m 755 "$ROOT/clients/target/$profile/freefall-linux" "$out/usr/bin/freefall-linux"
+  mkdir -p "$out/usr/share/freefall"
+  install -m 644 clients/linux/packaging/prompt.py "$out/usr/share/freefall/prompt.py"
   install -m 755 clients/linux/packaging/AppRun "$out/freefall"
   ln -sfn "$out/freefall" "$VENV/bin/freefall-linux"
   echo "Ready. Run make demo or make open."

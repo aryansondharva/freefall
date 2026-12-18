@@ -63,7 +63,7 @@ def run(appdir, *args, os_release="", pipewire=False):
         ("ID=nixos\n", "your distribution's PipeWire library package (it provides libpipewire-0.3.so.0)"),
     ],
 )
-@pytest.mark.parametrize("args", [(), ("client", "--help"), ("--check",)])
+@pytest.mark.parametrize("args", [(), ("client", "--help"), ("--check",), ("prompt",)])
 def test_missing_libpipewire_prints_the_install_command_and_starts_nothing(appdir, os_release, command, args):
     done = run(appdir, *args, os_release=os_release)
     assert done.returncode == 1
@@ -89,10 +89,11 @@ def test_the_brain_alone_does_not_need_libpipewire(appdir):
     assert done.returncode == 0 and (appdir / "brain.started").exists()
 
 
-def test_top_level_check_skips_the_brain_and_forwards_to_client(appdir):
-    done = run(appdir, "--check", pipewire=True)
+@pytest.mark.parametrize("option", ["--check", "--help", "-h"])
+def test_top_level_check_skips_the_brain_and_forwards_to_client(appdir, option):
+    done = run(appdir, option, pipewire=True)
     assert done.returncode == 0
-    assert (appdir / "client.started").read_text().strip() == "--check"
+    assert (appdir / "client.started").read_text().strip() == option
     assert not (appdir / "brain.probed").exists()
     assert not (appdir / "brain.started").exists()
 
