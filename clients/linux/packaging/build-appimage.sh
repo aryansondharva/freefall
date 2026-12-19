@@ -9,7 +9,7 @@
 # pinned and checked against its SHA-256 before use; the brain's Python
 # dependencies are the exact pins in pyproject.toml, wheels only.
 #
-# Output: .scratch/appimage/Freefall-x86_64.AppImage
+# Outputs: .scratch/appimage/Freefall-x86_64.AppImage and Freefall-Start.sh
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -106,5 +106,8 @@ chmod +x "$TOOL_PATH"
 # --appimage-extract-and-run: no FUSE needed on build machines.
 ARCH=x86_64 "$TOOL_PATH" --appimage-extract-and-run --runtime-file "$RUNTIME_PATH" --no-appstream \
   "$APPDIR" "$OUT/Freefall-x86_64.AppImage"
-sha256sum "$OUT/Freefall-x86_64.AppImage"
+digest=$(sha256sum < "$OUT/Freefall-x86_64.AppImage")
+digest=${digest%% *}
+sed "s/@APPIMAGE_SHA256@/$digest/" "$ROOT/clients/linux/packaging/Freefall-Start.sh.in" > "$OUT/Freefall-Start.sh"
+printf '%s  %s\n' "$digest" "$OUT/Freefall-x86_64.AppImage"
 echo "built $OUT/Freefall-x86_64.AppImage (not published)"

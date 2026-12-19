@@ -142,6 +142,9 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    pub(crate) live: Option<bool>, // requested, with optional speaker
+    pub(crate) listening: bool,
+    pub(crate) voice_packet: Option<Vec<u8>>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -177,6 +180,9 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            live: None,
+            listening: false,
+            voice_packet: None,
             monitor: None,
             log: Vec::new(),
             said: Vec::new(),
@@ -194,7 +200,7 @@ impl<T: Transport> Client<T> {
         self.stopped
     }
 
-    fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
+    pub(crate) fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
         self.ids += 1;
         let text = encode(kind, self.session.as_deref(), self.now(), self.ids, data);
         self.t.send_text(text)
@@ -215,6 +221,12 @@ impl<T: Transport> Client<T> {
             CaptureScope::FullScreen { .. } => None,
         };
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        if let Some(speak) = self.live {
+            capabilities.push("live".into());
+            if speak {
+                capabilities.push("voice.out".into());
+            }
+        }
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
@@ -327,6 +339,12 @@ impl<T: Transport> Client<T> {
         // Live layout first (#748): bounds, windows and input must agree
         // with the OS right now, not with startup coordinates.
         self.b.capture.refresh();
+        // A portal can pause or renegotiate while waiting for consent.
+        // Let the private first-frame loop retry before reading geometry.
+        // After streaming starts, retain the original fail-closed behavior.
+        if self.seq == 0 && self.binding().is_some() && self.b.capture.frame_pending() {
+            return Ok(false);
+        }
         let display = self.cfg.scope.display();
         let bounds = self.b.capture.display_bounds(display).ok_or("unknown display")?;
         let windows = self.b.capture.windows();
@@ -427,7 +445,16 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bytes)) => {
+                if self.listening && self.live == Some(true) && !self.stopped {
+                    let (kind, _, _, pcm) = media::decode(&bytes)?;
+                    if kind != MediaKind::VoiceOut || pcm.len() % 2 != 0 || pcm.len() > 48000 * 4 {
+                        return Err("invalid live voice frame".into());
+                    }
+                    self.voice_packet = Some(pcm.to_vec());
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -437,6 +464,9 @@ impl<T: Transport> Client<T> {
     }
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
+        if self.live.is_some() && !self.listening && matches!(event, BrainEvent::Commands(_) | BrainEvent::AxQuery(_)) {
+            return Err("brain requested access before Live was ready".into());
+        }
         match event {
             BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
             BrainEvent::Label(l) => {
@@ -489,9 +519,33 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveActivity(a) if a.interrupted && self.listening => {
+                // Close the outstanding request so the next turn need not wait for a timeout.
+                let at = self.now();
+                self.finished.extend(self.queue.iter().map(|cmd| CommandResult {
+                    cmd_id: cmd.cmd_id.clone(),
+                    ok: false,
+                    at,
+                    error: Some("bad_command: Live interrupted".into()),
+                    observed: None,
+                }));
+                self.cancel_live();
+                self.send_results()?;
+            }
+            BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity(_)
+            | BrainEvent::TaskUpdated(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn cancel_live(&mut self) {
+        self.queue.clear();
+        self.wake = None;
+        self.voice_packet = None;
+        self.release_input();
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -708,7 +762,11 @@ impl<T: Transport> Client<T> {
                 && (e.w - el.w).abs() <= 1
                 && (e.h - el.h).abs() <= 1
         };
-        let current = now.into_iter().find(same).ok_or("stale_target")?;
+        let mut matches = now.into_iter().filter(same);
+        let current = matches.next().ok_or("stale_target")?;
+        if matches.next().is_some() {
+            return Err("stale_target".into());
+        }
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,

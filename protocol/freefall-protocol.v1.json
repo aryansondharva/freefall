@@ -379,6 +379,8 @@
         "brain": {"type": "string"},
         "provider": {"type": ["string", "null"]},
         "decider": {"type": ["string", "null"]},
+        "live_provider": {"type": "string", "description": "Live model for pre-capture disclosure on Linux."},
+        "grounder": {"type": "string", "description": "Screen crop provider, empty when disabled."},
         "stt": {"type": ["string", "null"], "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"},
         "routines": {"type": "boolean", "description": "The brain accepts routines.set from this client."},
         "voice_local": {"type": "boolean", "description": "speech-to-text runs on this Mac (whisper-local); Live is refused"},

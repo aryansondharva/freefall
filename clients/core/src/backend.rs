@@ -22,6 +22,11 @@ pub trait Capture {
     /// coordinates (X11) or cannot change (portal snapshots). The session
     /// calls this at the top of every capture cycle.
     fn refresh(&mut self) {}
+    /// An asynchronous capture source may temporarily have no pixels, even
+    /// when the portal still provides window bounds. Never use stale pixels.
+    fn frame_pending(&self) -> bool {
+        false
+    }
     fn displays(&self) -> Vec<DisplayInfo>;
     /// `[x, y, w, h]` of a display in global points.
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;

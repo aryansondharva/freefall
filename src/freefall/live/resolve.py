@@ -24,8 +24,15 @@ from ..elements import ElementStore, ElementTable
 from ..providers.base import Message
 from ..types import Frame
 
-TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"}
+# Linux AT-SPI reports short names. Retain the original role for identity checks.
+TEXT_ROLES = {"AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "field", "combobox"}
 BUTTON_ROLES = {
+    "button",
+    "tab",
+    "link",
+    "checkbox",
+    "radio",
+    "menuitem",
     "AXButton",
     "AXMenuButton",
     "AXPopUpButton",
@@ -43,10 +50,10 @@ ROLE_WORDS: dict[str, set[str]] = {
     "searchbox": TEXT_ROLES,
     "bar": TEXT_ROLES,
     "button": BUTTON_ROLES,
-    "link": {"AXLink"},
-    "checkbox": {"AXCheckBox"},
-    "tab": {"AXTab", "AXRadioButton"},
-    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem"},
+    "link": {"AXLink", "link"},
+    "checkbox": {"AXCheckBox", "checkbox"},
+    "tab": {"AXTab", "AXRadioButton", "tab", "radio"},
+    "menu": {"AXMenuItem", "AXMenuButton", "AXPopUpButton", "AXMenuBarItem", "menuitem"},
 }
 ORDINALS = {
     "first": 1,
@@ -118,9 +125,33 @@ class Found:
     ms: float
     score: float = 1.0
     role: str = ""
+    # Retain the accessibility identity from ax.query, never a guessed pixel.
+    control: tuple = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {"x": self.x, "y": self.y, "label": self.label, "via": self.via, "ms": round(self.ms, 1)}
+
+
+def control_identity(el: dict) -> tuple:
+    keys = ("role", "title", "label", "placeholder", "id", "x", "y", "w", "h", "dialog", "ancestor", "layer")
+    return tuple(el.get(key) or "" for key in keys)
+
+
+def background_line(target: Found, table: ElementTable | None) -> str | None:
+    """Bind one named Linux control to the table used for dispatch."""
+    if not table or target.via not in ("ax", "ax+choice") or not target.control:
+        return None
+    matches = [(n, el) for n, el in table.elements.items() if control_identity(el) == target.control]
+    if len(matches) != 1:
+        return None
+    n, el = matches[0]
+    if el.get("enabled") is False or not any(el.get(k) for k in ("title", "label", "placeholder", "id")):
+        return None
+    if el["role"] in TEXT_ROLES:
+        return f"focus #{n}"
+    if el["role"] in BUTTON_ROLES:
+        return f"press #{n}"
+    return None
 
 
 def candidate_text(c: dict) -> str:
@@ -284,6 +315,7 @@ class Resolver:
             (time.perf_counter() - t0) * 1000,
             score,
             c.get("role", ""),
+            control_identity(c) if c.get("enabled") is not False else (),
         )
 
     async def _choose(self, target: str, cands: list[dict]) -> dict | None:

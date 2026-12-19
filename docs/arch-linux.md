@@ -91,6 +91,43 @@ build/linux/freefall prompt
 
 The prompt uses full-screen dry-run mode. Use the terminal for `--private` and Background. The same options work after the AppImage filename.
 
+## Continuous Live sessions
+
+Build the client and brain together. Run `make demo-live` or `./Freefall-x86_64.AppImage demo-live` first. It starts a verified local brain for five seconds, uses a simulated screen and two synthetic utterances, and prints a reply for each. The demo opens no microphone, screen or speaker and needs no API key. Close any other Freefall process on port 8765 first.
+
+### AppImage terminal menu
+
+The Linux AppImage build generates a menu alongside the executable. From the repository root, run
+
+```bash
+clients/linux/packaging/build-appimage.sh
+bash .scratch/appimage/Freefall-Start.sh
+```
+
+Keep both files together. The launcher checks the AppImage checksum before starting. Use option 1 for the simulated demo or option 11 for a ten-second local test with a real window, your microphone and scripted replies. Enter an app name, its current numeric process ID or `pid:NUMBER`. On Wayland, keep the selected window visible and scroll in it after consent if needed. Private capture waits up to five seconds for the first frame and stops if none arrives.
+
+Options 3 and 4 use local models. Options 5 through 10 send data to a hosted provider and may incur charges. Enter a key only at the hidden terminal prompt. All menu options use dry-run mode.
+
+### Live from the command line
+
+For a real session you need `pw-record` or `parecord`. Spoken replies also need `pw-play` or `paplay`. Headphones reduce feedback. Run the Linux launcher in a terminal and replace the model names below with ones your provider supports. The example assumes you already set `GEMINI_API_KEY` in that shell. It keeps safety checks local and disables the optional screen crop service.
+
+```bash
+export FREEFALL_PROVIDER='gemini:gemini-3.5-flash-lite'
+export FREEFALL_LIVE_PROVIDER='gemini-live:gemini-live-1'
+export FREEFALL_DECIDER=local
+export FREEFALL_GROUNDER=''
+build/linux/freefall --live --mode dry-run --seconds 30 --private Firefox
+```
+
+With an AppImage, replace `build/linux/freefall` with the path to the executable. Add `--speak` for voice replies. An OpenAI Realtime session needs a supported `openai-realtime:<model>` and `OPENAI_API_KEY`. Choose a compatible planner separately. A local-only voice setting blocks hosted Live.
+
+**Before sharing**, check the app, microphone, screen and recipient list. On Wayland, verify the window you select in the portal. Without `--private`, the whole screen is shared. Dry-run still streams data and hosted models may charge. Type `yes` to consent each time. Enter alone cancels. The explicit `--yes` flag skips the question. Recording starts after the brain reports it is ready.
+
+**To stop**, press Escape twice on X11 or use your confirmed Wayland stop shortcut. Live requires a working stop monitor even for dry-run. A model interruption drops pending commands and queued playback. The microphone remains open for another request until the session stops or reaches its time limit.
+
+**Background actions** require `--mode background --private APP`. Use a disposable test app first. A named click needs a matching accessible control in the current frame. Missing, changed or ambiguous targets stop the action. Drive stays disabled. The GTK prompt still handles one request at a time.
+
 ## Background and stop shortcuts
 
 Background requires `--private APP`, an accessible target and a working stop monitor. Linux uses numbered AT-SPI controls. A request such as “next tab” can go to the planner, so review the configured recipients first. The headless client refuses Drive.

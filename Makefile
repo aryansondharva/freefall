@@ -2,7 +2,7 @@
 PY := .venv/bin/python
 CLI := $(PY) -m freefall.cli
 
-.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo dmg dmg-check test test-python test-swift clean help
+.PHONY: app app-debug app-stable app-adhoc forget-signing brain-only open brain doctor demo demo-live dmg dmg-check test test-python test-swift clean help
 
 OS := $(shell uname -s)
 ifeq ($(OS),Linux)
@@ -11,6 +11,7 @@ help:
 	@echo "make app-debug     Build a faster debug version"
 	@echo "make open          Check the local connection or pass ARGS='--text ...'"
 	@echo "make demo          Run on fake input with no API key"
+	@echo "make demo-live     Simulate two voice requests in a single offline session"
 	@echo "make doctor        Check display and provider configuration"
 	@echo "make brain-only    Install just the Python brain"
 	@echo "make brain         Run the brain on loopback"
@@ -32,6 +33,9 @@ open: build/linux/freefall
 
 demo: build/linux/freefall
 	FREEFALL_REQUIRE_NEW_BRAIN=1 FREEFALL_PROVIDER=fake:demo FREEFALL_DECIDER=local build/linux/freefall --fake --text "show me a dry run"
+
+demo-live: build/linux/freefall
+	build/linux/freefall demo-live
 
 test: test-python test-linux
 else

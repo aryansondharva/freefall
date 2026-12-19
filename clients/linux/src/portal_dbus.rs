@@ -417,6 +417,10 @@ impl Capture for PortalCapture {
         self.frames.refresh();
     }
 
+    fn frame_pending(&self) -> bool {
+        self.frames.current().is_none()
+    }
+
     fn displays(&self) -> Vec<DisplayInfo> {
         let Some(b) = self.bounds() else { return Vec::new() };
         let scale = self.frame_size().map(|f| f[0] as f64 / b[2]).unwrap_or(1.0);

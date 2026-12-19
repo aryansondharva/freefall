@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# The AppImage build substitutes the checksum and writes Freefall-Start.sh beside the app.
+# No installation, saved credentials, configuration edits or automated desktop actions.
+# Run "bash Freefall-Start.sh" from a normal user terminal, never source it.
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
+    echo "Run this in its own process with bash Freefall-Start.sh"
+    return 1
+fi
+set +x
+set -eu
+umask 077
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+(( EUID != 0 )) || fail "Use a regular desktop user. Do not use sudo."
+dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
+app="$dir/Freefall-x86_64.AppImage"
+[[ -f "$app" ]] || fail "Keep Freefall-x86_64.AppImage beside this file."
+expected=@APPIMAGE_SHA256@
+actual=$(sha256sum < "$app")
+[[ ${actual%% *} == "$expected" ]] || fail "Unexpected AppImage. Use the matching launcher from the same build."
+[[ -x "$app" ]] || fail "In the download folder, run chmod +x Freefall-x86_64.AppImage first."
+cd "$HOME"
+# Discard inherited Freefall choices for this run. Leave the parent shell alone.
+for name in "${!FREEFALL_@}"; do unset "$name"; done
+unset GOOGLE_API_KEY GEMINI_API_KEY OPENAI_API_KEY OLLAMA_API_KEY
+export FREEFALL_REQUIRE_NEW_BRAIN=1 FREEFALL_DECIDER=local
+export FREEFALL_POINTER='' FREEFALL_GROUNDER=''
+export FREEFALL_OLLAMA_BASE_URL=http://127.0.0.1:11434/v1
+export FREEFALL_WHISPER_LOCAL_BASE_URL=http://127.0.0.1:8178/v1
+export FREEFALL_GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+export FREEFALL_OPENAI_BASE_URL=https://api.openai.com/v1
+
+cat <<'MENU'
+Freefall Live   /   Linux preview
+  1   Offline demo, simulated screen and voices
+  2   Desktop compatibility check
+ 11   Local Live check, real window and microphone, 10 seconds
+
+Local AI on this laptop
+  3   Ollama, typed question
+  4   Ollama + Whisper, one spoken question
+
+Online AI with your API key
+  5   Gemini, typed question
+  6   Gemini, one spoken question
+  7   Gemini Live, 30 seconds
+  8   OpenAI, typed question
+  9   OpenAI, one spoken question
+ 10   OpenAI Realtime, 30 seconds
+
+  q   Quit
+MENU
+read -r -p 'Choose one number > ' choice
+vendor=
+case "$choice" in
+  1) exec "$app" demo-live ;;
+  2) exec "$app" --check ;;
+  11)
+    export FREEFALL_PROVIDER=fake:demo FREEFALL_STT=off
+    export FREEFALL_LIVE_PROVIDER=fake:live-demo FREEFALL_LIVE_SILENCE_MS=300
+    echo 'Local test with real microphone and window. Scripted text replies. No API key.'
+    ;;
+  3|4)
+    export FREEFALL_PROVIDER=ollama:qwen3-vl:4b
+    export FREEFALL_LIVE_PROVIDER=fake:live-demo FREEFALL_STT=off
+    if [[ $choice == 4 ]]; then export FREEFALL_STT=whisper-local; fi
+    printf '%s\n' 'Start local Ollama first. Option 4 also needs whisper-server on port 8178.'
+    ;;
+  5|6|7)
+    vendor=Gemini
+    export FREEFALL_PROVIDER=gemini:gemini-3.5-flash-lite
+    export FREEFALL_STT=gemini:gemini-3.5-flash-lite
+    export FREEFALL_LIVE_PROVIDER=gemini-live:gemini-live-1
+    ;;
+  8|9|10)
+    vendor=OpenAI
+    export FREEFALL_PROVIDER=openai:gpt-5.4-mini
+    export FREEFALL_STT=openai:gpt-transcribe
+    export FREEFALL_LIVE_PROVIDER=openai-realtime:gpt-realtime-2.1
+    ;;
+  q|Q) exit 0 ;;
+  *) fail 'Pick 1 through 11, or q.' ;;
+esac
+echo 'Dry-run only. Open one harmless test window. Close passwords, banking and private tabs.'
+if [[ -n ${vendor:-} ]]; then
+    echo "Screen content, text and any recorded audio go to $vendor. API charges may apply."
+fi
+read -r -p 'Open app name or pid:NUMBER [Firefox] > ' target
+target=${target:-Firefox}
+if [[ $target =~ ^[0-9]+$ ]]; then target=pid:$target; fi
+if [[ $target == pid:* ]]; then
+    [[ $target =~ ^pid:[1-9][0-9]*$ && -d /proc/${target#pid:} ]] || fail 'That process ID is unavailable. Check the app is still open.'
+    echo "Selected $target. Confirm the window in the desktop picker."
+fi
+[[ "$target" != -* ]] || fail 'Enter an app name or pid:NUMBER.'
+args=(--mode dry-run --private "$target" --max-width 1280)
+case "$choice" in
+  3|5|8)
+    read -r -p 'Your question [Describe this window in one sentence.] > ' question
+    args+=(--seconds 120 --text "${question:-Describe this window in one sentence. Take no actions.}")
+    ;;
+  4|6|9)
+    echo 'Wait for recording to start, speak once, then press Enter.'
+    args+=(--seconds 120 --voice)
+    ;;
+  11)
+    args+=(--live --seconds 10)
+    echo 'Keep the test window visible. Once Live is ready, speak once and pause for a scripted reply.'
+    ;;
+  7|10)
+    echo 'Live continuously shares the selected screen content and microphone for up to 30 seconds.'
+    read -r -p 'Play spoken replies? [y/N] > ' speak
+    args+=(--live --seconds 30)
+    if [[ "$speak" == y || "$speak" == Y ]]; then args+=(--speak); fi
+    ;;
+esac
+echo "Check the desktop picker yourself. Cancel if you cannot select the intended window."
+if [[ -n ${vendor:-} ]]; then
+    echo 'Use only your API key. Paste once, then press Enter. Input stays hidden. Press Enter with no key to cancel.'
+    [[ -t 0 ]] || fail 'Enter API keys only at an interactive terminal.'
+    IFS= read -r -s -p "$vendor API key > " apikey
+    printf '\n'
+    [[ -n "$apikey" ]] || exit 0
+    if [[ "$vendor" == Gemini ]]; then
+        export GEMINI_API_KEY="$apikey"
+    else
+        export OPENAI_API_KEY="$apikey"
+    fi
+    unset apikey
+fi
+exec "$app" "${args[@]}"

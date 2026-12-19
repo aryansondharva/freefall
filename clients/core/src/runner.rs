@@ -262,11 +262,26 @@ pub fn run_with_output(
     client_name: &str,
     a: &Args,
     backends: Backends,
+    hooks: RunHooks,
+    output: impl FnMut(String),
+) -> Result<(), String> {
+    run_with_live(client_name, a, backends, hooks, None, output)
+}
+
+/// Like run_with_output, with an optional continuous microphone and speaker.
+pub fn run_with_live(
+    client_name: &str,
+    a: &Args,
+    backends: Backends,
     mut hooks: RunHooks,
+    live: Option<crate::live::Live>,
     mut output: impl FnMut(String),
 ) -> Result<(), String> {
+    if live.is_some() && (a.voice || a.text.is_some() || a.mode == Mode::Drive) {
+        return Err("Live requires a separate session without --voice, --text or drive".into());
+    }
     // Don't submit a task the client would abandon at once.
-    if (a.text.is_some() || a.voice) && a.seconds == 0 {
+    if (a.text.is_some() || a.voice || live.is_some()) && a.seconds == 0 {
         return Err(TASK_TIMEOUT.into());
     }
     // Avoid generating a synthetic recording on every connection check.
@@ -279,6 +294,9 @@ pub fn run_with_output(
     // (Session::start fails otherwise); any other brain is named unverified.
     cfg.owner_token = hooks.owner_token.clone().or_else(|| owner::from_env(&a.brain));
     let verified = cfg.owner_token.is_some();
+    if live.is_some() && !a.fake && (!verified || hooks.consent.is_none()) {
+        return Err("Live needs consent and the verified brain started by the Linux launcher".into());
+    }
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
@@ -309,6 +327,7 @@ pub fn run_with_output(
     let wait_for_paint = cfg.platform.as_deref() == Some("linux") && a.private.is_some();
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
+    c.live = live.as_ref().map(|l| l.speaker.is_some());
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
@@ -317,15 +336,63 @@ pub fn run_with_output(
     } else {
         output(format!("{NOT_VERIFIED} at {}", a.brain));
     }
-    output(disclosure::line(&created, &disclosure::env_base_url));
+    if live.is_none() {
+        output(disclosure::line(&created, &disclosure::env_base_url));
+    }
     // No request, no frame: a bare launch (the Linux menu entry, the Windows
     // Start menu check) only checks the connection and sends no frame. The
     // binaries give such a run the fake backends, so no screen backend (on
     // Wayland, the screen-share dialog) is even opened.
-    if a.text.is_none() && !a.voice {
+    if a.text.is_none() && !a.voice && live.is_none() {
         output(NO_SCREEN_SENT.into());
         return Ok(());
     };
+    let mut extra = vec![];
+    if let Some(devices) = &live {
+        let (Some(model), Some(grounder)) = (
+            created.live_provider.as_deref().filter(|v| !v.is_empty()),
+            created.grounder.as_deref(),
+        ) else {
+            return Err("Live requires a matching brain that discloses its recipients".into());
+        };
+        if a.fake
+            && (!model.starts_with("fake:")
+                || !grounder.is_empty()
+                || !created.provider.as_deref().is_some_and(|p| p.starts_with("fake:"))
+                || created.decider.as_deref() != Some("local")
+                || devices.speaker.is_some()
+                || a.mode != Mode::DryRun)
+        {
+            return Err(
+                "Live demo requires dry-run, fake providers, local decider, empty grounder and no speaker".into(),
+            );
+        }
+        for spec in [model, grounder] {
+            extra.extend(disclosure::recipient(spec, &disclosure::env_base_url));
+        }
+        if a.fake {
+            output(
+                "Offline Live demo uses a fixture screen and two synthetic utterances. No devices are opened.".into(),
+            );
+        } else {
+            let scope = a.private.as_deref().unwrap_or("full screen");
+            let speaker = if devices.speaker.is_some() { "on" } else { "off" };
+            output(format!(
+                "Live ({}, {} s) streams microphone audio and screen frames ({scope}) to {model}. Speaker {speaker}.",
+                a.mode.as_str(),
+                a.seconds
+            ));
+            if !grounder.is_empty() {
+                output(format!("Screen crops may go to {grounder} to locate controls."));
+            }
+            output(format!(
+                "The planner ({}) and safety checker ({}) may receive screen or task data.",
+                created.provider.as_deref().unwrap_or("unknown"),
+                created.decider.as_deref().unwrap_or("unknown")
+            ));
+            output("Hosted services may charge. Stop with Esc twice on X11 or the Wayland stop shortcut.".into());
+        }
+    }
     // Real runs: the user accepts the recipients before the first frame.
     if let Some(gate) = &mut hooks.consent {
         if a.voice {
@@ -334,7 +401,16 @@ pub fn run_with_output(
         // A brain on another machine receives the screen itself.
         let mut recipients = disclosure::recipients(&created, &disclosure::env_base_url);
         recipients.extend(disclosure::brain_recipient(&a.brain));
+        recipients.extend(extra);
+        recipients.sort();
+        recipients.dedup();
         gate.check(&recipients, &mut output)?;
+    }
+    if live.is_some() {
+        c.poll_user()?;
+        if c.stopped() {
+            return Ok(());
+        }
     }
     let sent = if wait_for_paint {
         first_frame(&mut c, FIRST_FRAME.min(Duration::from_secs(a.seconds)), Instant::now())?
@@ -353,30 +429,37 @@ pub fn run_with_output(
         // no trace: the run exited 0 with nothing on screen (#793).
         output("first capture sent no frame".into());
         if wait_for_paint {
-            return Err("private target did not repaint in time, no request sent".into());
+            return Err("no private frame in time. Keep the selected window visible and try scrolling in it after consent. No request sent".into());
         }
     }
-    if let Some(text) = &a.text {
-        c.send_text(text)?;
-    } else if let Some(mut v) = voice {
-        let rec = Recorder::start(v.mic).map_err(|e| format!("microphone: {e}"))?;
-        output(format!("recording: {}", v.prompt));
-        match record(&mut c, rec, &mut v.done)? {
-            Recorded::Sent { seconds, full } => {
-                output(format!(
-                    "sent {seconds:.1} s of audio{}",
-                    if full { " (recording limit)" } else { "" }
-                ));
-                c.capture_once()?;
-            }
-            Recorded::Dropped => {
-                output("stopped: recording cancelled".into());
-                return Ok(());
+    let outcome = if let Some(mut live) = live {
+        if !sent {
+            return Err("Live requires a permitted first frame".into());
+        }
+        live.run(&mut c, a.seconds, &mut output)
+    } else {
+        if let Some(text) = &a.text {
+            c.send_text(text)?;
+        } else if let Some(mut v) = voice {
+            let rec = Recorder::start(v.mic).map_err(|e| format!("microphone: {e}"))?;
+            output(format!("recording: {}", v.prompt));
+            match record(&mut c, rec, &mut v.done)? {
+                Recorded::Sent { seconds, full } => {
+                    output(format!(
+                        "sent {seconds:.1} s of audio{}",
+                        if full { " (recording limit)" } else { "" }
+                    ));
+                    c.capture_once()?;
+                }
+                Recorded::Dropped => {
+                    output("stopped: recording cancelled".into());
+                    return Ok(());
+                }
             }
         }
-    }
-    let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), a.voice, || start.elapsed());
+        let start = Instant::now();
+        wait_for_task(&mut c, Duration::from_secs(a.seconds), a.voice, || start.elapsed())
+    };
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
@@ -388,8 +471,10 @@ pub fn run_with_output(
             r.error.as_deref().unwrap_or_default()
         ));
     }
-    for s in &c.said {
-        output(format!("say: {s}"));
+    if c.live.is_none() {
+        for s in &c.said {
+            output(format!("say: {s}"));
+        }
     }
     if c.stopped() {
         output("stopped: Esc pressed twice".into());
@@ -430,7 +515,7 @@ pub fn log_lines(prefix: &str, log: impl IntoIterator<Item = String>) -> Vec<Str
 
 /// How long a run waits for its first frame before it sends the task. Private
 /// mode sends no frame until the target has repainted since it was redirected.
-const FIRST_FRAME: Duration = Duration::from_secs(3);
+const FIRST_FRAME: Duration = Duration::from_secs(5);
 
 /// Send the first frame, and its element table, before the task.
 ///
@@ -1150,13 +1235,21 @@ mod tests {
     struct Late {
         inner: fakes::FakeCapture,
         hidden: std::cell::Cell<u32>,
+        pending: u32,
     }
 
     impl crate::backend::Capture for Late {
+        fn refresh(&mut self) {
+            self.pending = self.pending.saturating_sub(1);
+        }
+        fn frame_pending(&self) -> bool {
+            self.pending > 0
+        }
         fn displays(&self) -> Vec<crate::protocol::DisplayInfo> {
             self.inner.displays()
         }
         fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+            assert_eq!(self.pending, 0, "no geometry until the compositor has a snapshot");
             self.inner.display_bounds(display)
         }
         fn windows(&self) -> Vec<crate::privacy::WindowInfo> {
@@ -1176,7 +1269,7 @@ mod tests {
         use crate::privacy::AxNode;
         use crate::transport::mem_pair;
 
-        let late = |hidden| {
+        let late = |hidden, pending| {
             let (mut backends, h) = fakes::backends(Some(FAKE_TARGET));
             let mut inner = fakes::FakeCapture::new();
             inner.owner = Some(FAKE_TARGET);
@@ -1184,6 +1277,7 @@ mod tests {
             backends.capture = Box::new(Late {
                 inner,
                 hidden: std::cell::Cell::new(hidden),
+                pending,
             });
             h.tree.borrow_mut().push(AxNode {
                 role: "button".into(),
@@ -1202,7 +1296,10 @@ mod tests {
             (Client::new(cfg, transport, backends), brain)
         };
 
-        let (mut c, mut brain) = late(2);
+        let (mut c, mut brain) = late(2, 3);
+        c.live = Some(false);
+        assert_eq!(c.capture_once(), Ok(false));
+        assert!(brain.recv(Duration::ZERO).unwrap().is_none());
         assert_eq!(first_frame(&mut c, Duration::from_secs(3), Instant::now()), Ok(true));
         let mut kinds = Vec::new();
         while let Ok(Some(msg)) = brain.recv(Duration::ZERO) {
@@ -1213,7 +1310,15 @@ mod tests {
         }
         assert_eq!(kinds, ["media.frame.meta", "ax.elements"]);
 
-        let (mut c, _brain) = late(u32::MAX);
+        let (mut stalled, mut empty) = late(0, u32::MAX);
+        stalled.live = Some(false);
+        assert_eq!(
+            first_frame(&mut stalled, Duration::from_millis(110), Instant::now()),
+            Ok(false)
+        );
+        assert!(empty.recv(Duration::ZERO).unwrap().is_none());
+
+        let (mut c, _brain) = late(u32::MAX, 0);
         let start = Instant::now();
         assert_eq!(first_frame(&mut c, Duration::from_millis(300), start), Ok(false));
         assert!(start.elapsed() < Duration::from_secs(2), "gives up after the budget");

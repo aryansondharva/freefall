@@ -501,6 +501,12 @@ class Session:
             # Speech-to-text runs on this Mac (whisper-local): the app says
             # "your voice stays on this Mac" only when its brain reports this.
             voice_local=voice_stays_local(self.cfg),
+            # Linux asks before streaming. Older clients keep the old envelope.
+            **(
+                {"live_provider": self.cfg.live_provider, "grounder": self.cfg.grounder or ""}
+                if platform == "linux" and "live" in self.capabilities
+                else {}
+            ),
             **({"routines": True} if "routines" in self.capabilities else {}),
             **({"owner_proof": self.owner_proof} if self.owner_proof else {}),
         )
@@ -1475,14 +1481,15 @@ class Session:
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             # A speech model the brain runs itself does too, with that switch
             # off: name the model then (#1237).
-            why = f"{cfg.stt} is in use on this Mac" if is_local(cfg.stt) else "Voice stays on this Mac is on"
+            device = "this computer" if self.platform == "linux" else "this Mac"
+            why = f"{cfg.stt} is in use on {device}" if is_local(cfg.stt) else f"Voice stays on {device} is on"
             await self.emit(
                 "live.state",
                 on=False,
                 provider=spec,
                 error=f"{why}: Live mode would stream your voice to its model",
             )
-            raise ValueError("live mode is off while voice stays on this Mac")
+            raise ValueError(f"live mode is off while voice stays on {device}")
         # The chosen model first, then the same company's fallbacks (a model
         # out of quota or not served yet). A client other than the app gets a
         # fallback only when the brain's config allows it too.
@@ -1499,6 +1506,9 @@ class Session:
             backend = None
             try:
                 backend = make_backend(candidate, cfg, silence_ms=cfg.live_silence_ms)
+                # OpenAI Realtime and Qwen negotiate modalities at connect time.
+                if hasattr(backend, "speak"):
+                    backend.speak = speak
                 grounder = None
                 if cfg.grounder:
                     try:
@@ -1603,7 +1613,7 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, *, target=None):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
 
         Takes the one acting turn before the first await. Otherwise a typed
@@ -1622,6 +1632,10 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
+                if target is not None:
+                    if not self.target_app or self.mode != "background" or self.platform != "linux":
+                        return ["denied: no selected Linux application"]
+                    return await self.brain().raw(lines, live_target=target)
                 return await self.brain().raw(lines)
             finally:
                 await self.label("Listening")

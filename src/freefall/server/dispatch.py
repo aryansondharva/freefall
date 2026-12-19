@@ -653,13 +653,20 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, *, live_target=None):
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")
         # The table read for this frame, as a planner turn waits for it
         # (BrainLoop._turn): the client sends it just after the frame.
         table = await self.elements.wait_for(frame.seq, frame.width, frame.height) if self.elements else None
+        if live_target is not None:
+            from ..live.resolve import background_line
+
+            bound = background_line(live_target, table)
+            if not bound or table.frame_seq < frame.seq or lines != [f"click {live_target.x} {live_target.y}"]:
+                return ["denied: selected accessibility control changed or unavailable"]
+            lines = [bound]
         commands = [parse_line(line, width=frame.width, height=frame.height, elements=table) for line in lines]
         if any(not isinstance(c, Command) or "\n" in line or "\r" in line for c, line in zip(commands, lines)):
             raise ValueError("invalid command batch")
@@ -679,6 +686,8 @@ class SessionBrain(Brain):
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                        if live_target is not None and (not self.table or self.table.table != table.table):
+                            return ["denied: accessibility table changed before dispatch"]
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

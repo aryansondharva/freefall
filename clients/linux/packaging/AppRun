@@ -5,6 +5,7 @@
 #                                      none is running, then the client
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
+#   Freefall.AppImage demo-live        two simulated requests, no devices or key
 #   Freefall.AppImage prompt           optional GTK 4 dry-run window
 #   Freefall.AppImage --check          report which modes work on this session
 #
@@ -55,6 +56,11 @@ need_pipewire() {
 }
 
 case "${1:-}" in
+  demo-live)
+    if [ "$#" -ne 1 ]; then echo "demo-live takes no arguments" >&2; exit 2; fi
+    export FREEFALL_REQUIRE_NEW_BRAIN=1 FREEFALL_PROVIDER=fake:demo FREEFALL_DECIDER=local FREEFALL_STT=off
+    export FREEFALL_GROUNDER='' FREEFALL_LIVE_PROVIDER=fake:live-demo FREEFALL_POINTER='' FREEFALL_LIVE_SILENCE_MS=300
+    set -- --fake --live --seconds 5 ;;
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
   prompt)

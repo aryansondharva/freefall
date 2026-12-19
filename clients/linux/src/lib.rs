@@ -39,6 +39,7 @@ pub mod ax;
 pub mod display;
 pub mod input;
 pub mod keysyms;
+mod live;
 #[cfg(unix)]
 pub mod mic;
 pub mod modes;
@@ -46,6 +47,8 @@ pub mod monitor;
 pub mod pixels;
 pub mod portal;
 pub mod proc;
+#[cfg(unix)]
+mod speaker;
 pub mod target;
 pub mod windows;
 
@@ -163,12 +166,31 @@ pub fn take_max_width(args: Vec<String>) -> Result<(Vec<String>, Option<u32>), S
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    run_devices(a, None, output)
+}
+
+fn run_devices(
+    a: &Args,
+    live: Option<freefall_client_core::live::Live>,
+    output: impl FnMut(String),
+) -> Result<(), String> {
     // On Wayland, building the backends can open the screen-share dialog.
     freefall_client_core::transport::loopback_addr(&a.brain)?;
     // The tool is found before anything is shared; it records only once the
     // runner starts it, after the session is up.
     let voice = if a.voice { Some(real_voice()?) } else { None };
-    let real = real_backends(a.mode, a.private.as_deref())?;
+    let real = build_backends(a.mode, a.private.as_deref(), live.is_some())?;
+    if live.is_some() && real.monitor.is_none() {
+        return Err(with_cause(
+            "Live needs a working emergency stop".into(),
+            real.monitor_error,
+        ));
+    }
+    let gate = if live.is_some() {
+        Gate::live_terminal(a.yes)
+    } else {
+        Gate::terminal(a.yes)
+    };
     if a.voice && real.monitor.is_none() {
         eprintln!("No stop shortcut available. Press Enter to finish recording or Ctrl+C to quit.");
     }
@@ -178,11 +200,11 @@ pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
-        consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        consent: Some(gate.sharing(disclosure(a))),
         owner_token: None,
         voice,
     };
-    runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
+    runner::run_with_live(CLIENT_NAME, a, real.backends, hooks, live, output)
 }
 
 /// The microphone for `--voice`.
@@ -205,10 +227,10 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// The binary: `--fake` runs the fake backends on any OS; otherwise the real
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] || args == ["-h"] {
         println!(
-            "{}\n{MAX_WIDTH_USAGE}\n       --check  report session support without capture",
+            "{}\n       --live [--speak]  continuous screen and microphone, optional voice replies (default 30 s)\n{MAX_WIDTH_USAGE}\n       --check  report session support without capture",
             runner::USAGE
         );
         return 0;
@@ -216,6 +238,9 @@ pub fn main() -> i32 {
     if args == ["--check"] {
         return check();
     }
+    let continuous = args.iter().any(|s| s == "--live");
+    let speak = args.iter().any(|s| s == "--speak");
+    args.retain(|s| s != "--live" && s != "--speak");
     let (args, max_width) = match take_max_width(args) {
         Ok(split) => split,
         Err(e) => {
@@ -236,15 +261,22 @@ pub fn main() -> i32 {
             return 2;
         }
     };
+    let live = match live::devices(&a, continuous, speak) {
+        Ok(live) => live,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
     let print = |line: String| println!("{line}");
     // A run without --text or --voice only checks the connection: it builds no screen
     // backend at all (on Wayland that would open the screen-share dialog and
     // a PipeWire stream), so the fake ones stand in and no frame is sent.
-    let result = if a.fake || (a.text.is_none() && !a.voice) {
+    let result = if a.fake || (a.text.is_none() && !a.voice && live.is_none()) {
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
-        runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
+        runner::run_with_live(CLIENT_NAME, &a, backends, RunHooks::fake(), live, print)
     } else {
-        run_real(&a, print)
+        run_devices(&a, live, print)
     };
     runner::exit_code(result)
 }
@@ -268,13 +300,17 @@ pub fn check() -> i32 {
 
 /// The Linux backends for this session.
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    build_backends(mode, private, false)
+}
+
+fn build_backends(mode: Mode, private: Option<&str>, live: bool) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
     {
-        linux::build(mode, private)
+        linux::build(mode, private, live)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (mode, private);
+        let _ = (mode, private, live);
         Err("the real Linux backends run on Linux only; use --fake here".into())
     }
 }
@@ -311,7 +347,9 @@ mod linux {
             .collect()
     }
 
-    pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+    pub fn build(mode: Mode, private: Option<&str>, live: bool) -> Result<Real, String> {
+        #[cfg(not(feature = "pipewire"))]
+        let _ = live;
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -375,10 +413,11 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let (monitor, monitor_error) = match portal_dbus::start_shortcut_monitor(tx, !mode.posts_nothing()) {
-                    Ok(()) => (Some(monitor), None),
-                    Err(err) => (None, Some(err)),
-                };
+                let (monitor, monitor_error) =
+                    match portal_dbus::start_shortcut_monitor(tx, live || !mode.posts_nothing()) {
+                        Ok(()) => (Some(monitor), None),
+                        Err(err) => (None, Some(err)),
+                    };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),

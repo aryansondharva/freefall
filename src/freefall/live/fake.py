@@ -104,4 +104,12 @@ class FakeLiveBackend:
 
 
 def create(model: str, config, silence_ms: int = 300, **kw) -> FakeLiveBackend:
+    if model == "live-demo":
+        kw.setdefault(
+            "script",
+            [
+                [("say", {"text": "First request received."})],
+                [("say", {"text": "Second request received in the same session."})],
+            ],
+        )
     return FakeLiveBackend(model or "fixture", silence_ms=silence_ms, **kw)

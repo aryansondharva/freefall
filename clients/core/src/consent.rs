@@ -32,6 +32,7 @@ pub struct Gate {
     ask: Ask,
     /// What is shared and how to stop, printed once the user said yes.
     sharing: Option<String>,
+    continuous: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -46,6 +47,7 @@ impl Gate {
             yes,
             ask,
             sharing: None,
+            continuous: false,
         }
     }
 
@@ -60,6 +62,13 @@ impl Gate {
     /// the question on stderr and the answer from stdin.
     pub fn terminal(yes: bool) -> Self {
         Gate::new(default_path(), yes, Box::new(ask_terminal))
+    }
+
+    /// A continuous microphone session gets fresh consent on every run.
+    pub fn live_terminal(yes: bool) -> Self {
+        let mut gate = Gate::new(None, yes, Box::new(ask_terminal));
+        gate.continuous = true;
+        gate
     }
 
     /// The recipients accepted so far; None before the first yes.
@@ -108,15 +117,21 @@ impl Gate {
             } else {
                 String::new()
             };
-            let question = format!(
-                "Freefall sends your screen, the text you type and the text of the app you use to {whom}, \
+            let question = if self.continuous {
+                format!(
+                    "Live continuously shares microphone audio, screen frames and app context as described above. Recipients include {whom}. Type yes to start, or press Enter to cancel. "
+                )
+            } else {
+                format!(
+                    "Freefall sends your screen, the text you type and the text of the app you use to {whom}, \
                  while this run lasts.{changed} No screen is sent before you accept. \
                  Press Enter to accept, or type n and Enter to stop: "
-            );
+                )
+            };
             let answer = (self.ask)(&question);
             let yes = answer.as_deref().is_some_and(|a| {
                 let a = a.trim().to_ascii_lowercase();
-                a.is_empty() || a == "y" || a == "yes"
+                (!self.continuous && (a.is_empty() || a == "y")) || a == "yes"
             });
             if !yes {
                 return Err(match answer {
@@ -326,5 +341,22 @@ mod tests {
             ["consent: accepted for OpenAI", "Freefall is sharing your full screen"]
         );
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    #[test]
+    fn continuous_audio_needs_an_explicit_yes_every_time() {
+        let mut gate = Gate::live_terminal(false);
+        let mut answers = ["", "yes", "n"].into_iter();
+        gate.ask = Box::new(move |q| {
+            assert!(q.contains("microphone") && q.contains("Google"));
+            answers.next().map(str::to_owned)
+        });
+        for expected in [false, true, false] {
+            assert_eq!(gate.check(&["Google".to_owned()], &mut |_| {}).is_ok(), expected);
+        }
     }
 }

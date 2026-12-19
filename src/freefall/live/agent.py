@@ -33,14 +33,19 @@ from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+
+def live_prompt(platform: str | None = None) -> str:
+    if not platform:
+        platform = "windows" if sys.platform == "win32" else "linux" if sys.platform.startswith("linux") else "macos"
+    device = {"windows": "Windows PC", "linux": "Linux desktop"}.get(platform, "Mac")
+    return f"""You are Freefall, a voice and screen assistant on the user's {device}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
 Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {"ctrl" if platform in ("linux", "windows") else "cmd"}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -54,6 +59,8 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+
+LIVE_PROMPT = live_prompt()
 ACT_LINE_LIMIT = 12
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
@@ -316,7 +323,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(live_prompt(getattr(self.s, "platform", None)), TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -621,7 +628,9 @@ class LiveAgent:
         )
         return {"ok": True, "found": True, "ref": self._ref(f), "label": f.label, "via": f.via}
 
-    async def _resolve_line(self, line: str) -> tuple[str | None, str | None]:
+    async def _resolve_line(
+        self, line: str, *, background_targets: list[Found] | None = None
+    ) -> tuple[str | None, str | None]:
         """Replace @"target" / @tN with coordinates. Returns (line, error)."""
         m_verb = _VERB.match(line)
         verb = VERB_ALIASES.get(m_verb.group(1).lower(), m_verb.group(1).lower()) if m_verb else ""
@@ -644,6 +653,8 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                if background_targets is not None and verb == "click":
+                    background_targets.append(f)
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -655,6 +666,12 @@ class LiveAgent:
         if p is None:
             return None, f"not a command: {line!r}"
         if p.verb in POINTER:
+            if background_targets is not None:
+                if len(background_targets) != 1:
+                    return None, "background input requires a named accessibility control"
+                target = background_targets[0]
+                if resolved != f"click {target.x} {target.y}" or not target.control:
+                    return None, "only single clicks on accessibility controls are supported in background"
             pts = (
                 [(p.args["x1"], p.args["y1"]), (p.args["x2"], p.args["y2"])]
                 if p.verb == "drag"
@@ -694,11 +711,21 @@ class LiveAgent:
                         "done": done,
                         "error": "busy: another action is running (task stop to cancel it)",
                     }
+                private_linux = (
+                    getattr(self.s, "platform", None) == "linux" and getattr(self.s, "mode", None) == "background"
+                )
                 for line in batch:
-                    resolved, err = await self._resolve_line(line.strip())
+                    targets = [] if private_linux else None
+                    if private_linux:
+                        resolved, err = await self._resolve_line(line.strip(), background_targets=targets)
+                    else:
+                        resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
+                    if targets:
+                        out = await self.s.live_act([resolved], target=targets[0])
+                    else:
+                        out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
