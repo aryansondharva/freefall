@@ -1,0 +1,108 @@
+# Prepare a Linux-only draft from a reviewed commit. Create an empty draft
+# targeting the full source SHA before updating packaging/linux-preview.json.
+# Only maintainers publish the draft, after checking the assets.
+name: Linux preview
+on:
+  push:
+    branches: [main]
+    paths: [packaging/linux-preview.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: linux-preview
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'aryansondharva/freefall' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      source: ${{ steps.version.outputs.source }}
+      digest: ${{ steps.test.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the source belongs to this branch and matches the Linux version
+        id: version
+        run: |
+          set -euo pipefail
+          source_sha=$(jq -er .source packaging/linux-preview.json)
+          tag=$(jq -er .tag packaging/linux-preview.json)
+          [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$tag" =~ ^linux-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "$source_sha" HEAD
+          git switch --detach "$source_sha"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          test "$tag" = "linux-$version"
+          echo "source=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libpipewire-0.3-dev file xvfb xauth dbus-x11 at-spi2-core
+          rustup toolchain install 1.98.1 --profile minimal --no-self-update
+          rustup default 1.98.1
+      - name: Package the client, run the offline demo and inspect virtual X11
+        id: test
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          FREEFALL_REQUIRE_NEW_BRAIN: "1"
+          FREEFALL_PROVIDER: fake:demo
+          FREEFALL_DECIDER: local
+        run: |
+          set -euo pipefail
+          clients/linux/packaging/build-appimage.sh
+          test -f .scratch/appimage/Freefall.AppDir/usr/share/freefall/prompt.py
+          cmp LICENSE .scratch/appimage/Freefall.AppDir/python/lib/python3.12/site-packages/freefall-*.dist-info/licenses/LICENSE
+          mkdir out
+          cp .scratch/appimage/Freefall-x86_64.AppImage out/Freefall-linux-x86_64.AppImage
+          cd out
+          file=Freefall-linux-x86_64.AppImage
+          "./$file" --fake --text "Show me a dry run" 2>&1 | tee ../demo.log
+          grep -F 'This is a dry run' ../demo.log
+          dbus-run-session -- xvfb-run -a "./$file" --check 2>&1 | tee ../check.log
+          grep -F 'dry-run: works' ../check.log
+          sha256sum "$file" | tee SHA256SUMS
+          echo "digest=$(cut -d' ' -f1 SHA256SUMS)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-preview
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+
+  attach:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-preview
+          path: out/
+      - name: Verify the two files and attach to an empty draft only
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SOURCE_SHA: ${{ needs.build.outputs.source }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^linux-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          file=Freefall-linux-x86_64.AppImage
+          echo "$DIGEST  $file" | cmp - SHA256SUMS
+          sha256sum --check SHA256SUMS
+          gh release view "$TAG" --json isDraft,targetCommitish,assets |
+            jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha and (.assets | length) == 0'
+          gh release upload "$TAG" "$file" SHA256SUMS
