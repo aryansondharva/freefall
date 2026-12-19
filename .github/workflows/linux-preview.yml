@@ -1,12 +1,13 @@
 name: Linux preview 0.3.0
 on:
   push:
-    branches: [packaging/linux-0.3.0]
+    branches: ["packaging/linux-0.3.0"]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    if: github.repository == 'aryansondharva/freefall'
+    if: github.repository == 'aryansondharva/freefall' && github.ref == 'refs/heads/packaging/linux-0.3.0'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -29,6 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           clients/linux/packaging/build-appimage.sh
+          test -f .scratch/appimage/Freefall.AppDir/usr/share/freefall/prompt.py
+          cmp LICENSE .scratch/appimage/Freefall.AppDir/python/lib/python3.12/site-packages/freefall-0.3.0.dist-info/licenses/LICENSE
           mkdir out
           cp .scratch/appimage/Freefall-x86_64.AppImage out/Freefall-linux-x86_64.AppImage
           cd out
