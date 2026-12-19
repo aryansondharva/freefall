@@ -16,6 +16,10 @@ Freefall runs on X11 and Wayland. Use the terminal or the optional GTK 4 window.
 
 ## Install on Linux
 
+**[Download the Linux AppImage](https://freefall-linux.niftyhedgehog128.chatgpt.site/)** · [Installation guide](https://freefall-linux.niftyhedgehog128.chatgpt.site/#install) · [Release notes](https://github.com/aryansondharva/freefall/releases/tag/linux-0.3.0)
+
+The community preview bundles the client and Python service for x86_64 Linux with glibc 2.39 or later. The site includes a SHA-256 checksum and an offline demo. To build from source, follow the steps below.
+
 **Arch Linux** · [Install and troubleshoot X11 or Wayland](docs/arch-linux.md) · [Review upstream Linux proposals](docs/linux-pulls.md) · [Search PRs by file](docs/linux-pulls.csv)
 
 Use Python 3.11 or newer with venv support (or uv), Make, a C compiler and Rust via [rustup](https://rustup.rs/). CI uses Rust 1.98.1. On Ubuntu 24.04, install the system dependencies with the following command.
